@@ -1976,12 +1976,23 @@ tr.row-selected > td:first-child::before {
 /* Кнопки очереди - ровные квадраты: высота не должна зависеть от шрифта и отступов темы */#dlqueue .reorder-btn,#dlqueue .queue-remove-btn{width:30px;height:30px;padding:0 !important;display:inline-flex;align-items:center;justify-content:center}
 /* Вкладки не тащатся: рывок при нажатии не должен уносить ссылку в новое окно */#mainnav a{-webkit-user-drag:none}
 
-/* Узкий и низкий экран (iPhone SE 1, 320x568): Снежик на всю ширину, прибитый
-   к низу, головой залезал на переключатели. Чуть меньше и ниже - помещается
-   между ними и «Жмаком». */
-@media (max-width:383px) and (max-height:640px) {
-    #snej, #snej-click { bottom: 0; }
-    #snej input, #snej-click input { width: 80%; }
+/* Телефон: Снежик крупнее и над «Жмаком», а не прижат к низу. Птица в snej.webp
+   занимает только ~19-72% по ширине и 28-77% по высоте картинки, поэтому картинку
+   раздуваем шире экрана (лишнее - прозрачные поля) и опускаем её пустой низ
+   (23% размера) за край. Размер от меньшего из vw/vh - на низких экранах
+   голова не залезает на переключатели. */
+@media (max-width:570px) {
+    #snej, #snej-click {
+        --snej-w: min(140vw, 75vh);
+        --snej-w: min(140vw, 75svh);
+        bottom: calc(10vh - var(--snej-w) * .23);
+        bottom: calc(10svh - var(--snej-w) * .23);
+    }
+    #snej input, #snej-click input {
+        width: var(--snej-w);
+        max-width: none;
+        margin: 0 calc((100vw - var(--snej-w)) / 2);
+    }
 }
 
 /* Пасхалка для тех, кто печатает веб-страницы: подпись видна только на бумаге. */

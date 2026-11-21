@@ -1,6 +1,8 @@
 # Готовый сервер PO-токенов: своя сборка компилирует canvas из исходников.
-# Версия обязана совпадать с pip-плагином bgutil-ytdlp-pot-provider ниже.
-FROM brainicism/bgutil-ytdlp-pot-provider:1.3.2-node AS potprovider
+# Одна версия на сервер и pip-плагин: протокол между ними меняется по версиям.
+# update-ytdlp.sh пишет в лог, когда вышла новая - тогда поднять здесь и пересобрать.
+ARG BGUTIL_VERSION=2.0.2
+FROM brainicism/bgutil-ytdlp-pot-provider:${BGUTIL_VERSION}-node AS potprovider
 
 # Node для yt-dlp (EJS), vot-cli и сервера PO-токенов. Мажор должен совпадать
 # с ABI, под который собран canvas в образе potprovider.
@@ -54,7 +56,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     echo 'APT::Install-Recommends "false";' > /etc/apt/apt.conf.d/00recommends && \
     apt update && apt install -y \
-    ffmpeg nginx patch tzdata aria2 \
+    ffmpeg nginx patch tzdata aria2 privoxy \
     python3.13 python3-pip python3-venv \
     ca-certificates curl \
     libcairo2 libpango-1.0-0 libjpeg62-turbo libgif7 librsvg2-2 \
@@ -77,9 +79,13 @@ RUN env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -
 # PO-token провайдер (bgutil): обход бот-чека YouTube и HTTP 429.
 # Сервер запускается в start.sh на 127.0.0.1:4416, pip-плагин ходит к нему.
 COPY --from=potprovider /app /opt/bgutil/server
+# start.sh молча пропускает сервер без main.js - сменят раскладку образа, пусть
+# упадёт сборка, а не тихо пропадут PO-токены.
+RUN test -f /opt/bgutil/server/build/main.js
 
+ARG BGUTIL_VERSION
 RUN env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
-    pip install --no-cache-dir "bgutil-ytdlp-pot-provider==1.3.2"
+    pip install --no-cache-dir "bgutil-ytdlp-pot-provider==${BGUTIL_VERSION}"
 
 # app/var/www/YT -> /var/www/YT, app/etc/... -> /etc/...
 COPY ./app .
@@ -101,6 +107,9 @@ RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 
 RUN echo "realpath_cache_ttl=300" > "$PHP_INI_DIR/conf.d/99-realpath-cache.ini"
 
+# X-Powered-By с версией PHP - подсказка сканерам уязвимостей
+RUN echo "expose_php=Off" > "$PHP_INI_DIR/conf.d/99-expose.ini"
+
 # Вкладка с CSRF-токеном может висеть открытой сутками, дефолтных 24 минут мало
 RUN echo "session.gc_maxlifetime=604800" > "$PHP_INI_DIR/conf.d/99-session.ini"
 
@@ -121,7 +130,7 @@ RUN sha256sum /var/www/YT/js/youtubedlwebui.min.js /var/www/YT/js/eggs.min.js /v
 # Чекаут может потерять +x. Нужен только скриптам, которые вызываются по пути
 # (docker exec из host-cron); остальные запускаются через bash.
 RUN chmod +x /etc/Scripts/update-ytdlp.sh /etc/Scripts/2hourcleanup.sh /etc/Scripts/cleanup.sh \
-    /etc/Scripts/ensure_mp4.sh
+    /etc/Scripts/ensure_mp4.sh /etc/Scripts/cut_start.sh
 
 # Плагин-логгер yt-dlp в /etc/yt-dlp (read-only для www-data)
 RUN bash /logger.sh

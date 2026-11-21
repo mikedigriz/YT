@@ -41,8 +41,24 @@ server {
         add_header X-Content-Type-Options "nosniff" always;
     }
 
-    location ~* ^/(tmp|class|config|data|bin)/ {
+    location ~* ^/(tmp|class|config|data|bin|views)/ {
         deny all;
+    }
+
+    # .git, .env, .htaccess и прочие dot-файлы
+    location ~ /\.(?!well-known/) {
+        deny all;
+    }
+
+    # Скачанное отдаём как изолированный документ: .html/.svg, сохранённый
+    # yt-dlp, не исполнит скрипт на нашем origin. Плееру и <video> не мешает.
+    location ^~ /download/ {
+        location ~* \.php$ {
+            deny all;
+        }
+        add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        try_files $uri =404;
     }
 
     # Скачанные файлы и иконки не должны исполняться как PHP, даже если

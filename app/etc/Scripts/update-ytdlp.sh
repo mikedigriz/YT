@@ -36,3 +36,11 @@ echo "[$(date '+%Y-%m-%d %H:%M:%S')] Writing version file..."
 yt-dlp --version > /var/www/YT/yt_dlp_version
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Self-update completed successfully. New version: $(cat /var/www/YT/yt_dlp_version)"
+
+# bgutil тут не обновить: сервер приходит из образа, а плагин обязан совпадать
+# с ним по версии. Только сигнал - поднять BGUTIL_VERSION в Dockerfile.
+# || true: сбой проверки не должен портить успешное обновление yt-dlp.
+BGUTIL_NEW=$(pip list --outdated 2>/dev/null | awk '$1=="bgutil-ytdlp-pot-provider"{print $2" -> "$3}' || true)
+if [ -n "$BGUTIL_NEW" ]; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] WARNING: bgutil-ytdlp-pot-provider outdated ($BGUTIL_NEW) - bump BGUTIL_VERSION in Dockerfile and rebuild."
+fi

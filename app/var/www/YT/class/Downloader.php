@@ -577,7 +577,9 @@ class Downloader
                 if ($mp4Phase) {
                     // Скачивание кончилось, идёт ensure_mp4.sh. Без этой строки
                     // человек полминуты-минуту смотрит на застывшие 100%.
-                    $lastline = "Привожу к mp4, почти готово";
+                    $lastline = strpos($lastline, '[cut]') !== false
+                        ? "Вырезаю отрезок с таймкода, почти готово"
+                        : "Привожу к mp4, почти готово";
                 } elseif ($muxPhase && $isTranslateJob) {
                     $lastline = "Вклеиваю русскую дорожку в видео, почти готово";
                 } elseif ($votPhase && $isTranslateJob) {
@@ -612,7 +614,7 @@ class Downloader
     // Проверка, переиспользуемая ли ошибка (сетевая временная ошибка vs постоянная проблема контента)
     private const RETRYABLE_KEYWORDS = [
         'Тайм-аут', 'ETIMEDOUT', 'Connection timed out', 'Connection refused',
-        'Соединение оборвалось', 'Сеть недоступна', 'Network unreachable',
+        'Соединение оборвалось', 'Соединение заглохло', 'Сеть недоступна', 'Network unreachable',
         'HTTP Error 429', 'Too Many Requests', 'HTTP Error 503', 'Service Unavailable',
         'Service temporarily unavailable', 'DNS не резолвил', "couldn't resolve host",
         'Failed to resolve', 'DNS error', 'Name or service not known', 'Temporary failure',
@@ -889,6 +891,11 @@ class Downloader
     // залп, а не загрузка. Ниже держать незачем - на YouTube, где ловили бот-чек,
     // ускорение теперь не включается вовсе.
     private const CONNECTION_BUDGET = 4;
+
+    // privoxy из start.sh: HTTP-прокси поверх SOCKS5 для aria2c.
+    private const ARIA2_SOCKS_BRIDGE = 'http://127.0.0.1:8118';
+    // start.sh пишет его только тогда, когда поднимает мост.
+    private const ARIA2_SOCKS_BRIDGE_CONF = '/tmp/privoxy.conf';
 
     // Задача уступает диск и процессор веб-морде. Мукс гигабайтного файла в mp4 -
     // это ffmpeg, копирующий его с диска на диск; PHP-FPM живёт на том же диске и
@@ -1189,6 +1196,16 @@ class Downloader
             return 'tiktok';
         }
         return null;
+    }
+
+    // Человеческое имя сайта из detectCookiesSite() для статусов про куки.
+    private static function cookiesSiteLabel($site): string
+    {
+        return match ($site) {
+            'instagram' => 'Instagram',
+            'tiktok' => 'TikTok',
+            default => 'YouTube',
+        };
     }
 
     // Хосты, для которых Яндекс-VOT реально умеет перевод. Всё остальное (в первую очередь Twitch и любые
@@ -2174,7 +2191,9 @@ class Downloader
         // тот включается и от голого "frame=", то есть от любого ffmpeg, а
         // перекодирование надо отличать от записи эфира - иначе живая
         // трансляция подписывалась бы "привожу к mp4" всё время записи.
-        if (strpos($line, '[mp4] привожу') !== false) {
+        // cut_start.sh ("[cut] вырезаю") - та же фаза "скачано, дорабатываю";
+        // текст статуса различается по $lastline.
+        if (strpos($line, '[mp4] привожу') !== false || strpos($line, '[cut] вырезаю') !== false) {
             $mp4Phase = true;
         }
 
@@ -2443,7 +2462,8 @@ class Downloader
                     // Пояснение только для чистого "Готово" - "Отменено"/"Отменено
                     // (Уже Загружено)" и так информативны сами по себе
                     if ($usedCookies && $jobstatus === "Готово") {
-                        $jobstatus = "Готово 🍪\nОбычный способ заблокировал YouTube, сработало с куки аккаунта";
+                        $jobstatus = "Готово 🍪\n" . self::cookiesSiteLabel(self::detectCookiesSite($urltext))
+                            . " заблокировал обычный способ, сработало с куки аккаунта";
                     }
                 }
 
@@ -2550,6 +2570,8 @@ class Downloader
         ['/SSL.*handshake|certificate verify failed|SSL_ERROR/i', "Ошибка SSL/HTTPS 🔒\nСертификат не прошёл проверку"],
         ['/Unable to download webpage/i', "Не удалось открыть страницу 🕸️"],
         ['/Unable to connect to|Connection aborted/i', "Соединение оборвалось 🔌\nПопробуй ещё раз"],
+        // aria2c, код 5: скорость ниже --lowest-speed-limit. Сеть, а не ролик - повтор лечит.
+        ['/aria2c exited with code 5|Too slow Downloading speed/i', "Соединение заглохло 🐌\nCDN почти перестал отдавать данные"],
 
         // === Доступность контента ===
         // YouTube пишет "Video unavailable. <причина>" - частные причины обязаны стоять
@@ -2592,11 +2614,7 @@ class Downloader
         $log = self::sanitizeLog($log);
 
         if (preg_match(self::EXPIRED_COOKIES_PATTERN, $log)) {
-            $siteLabel = match ($site) {
-                'instagram' => 'Instagram',
-                'tiktok' => 'TikTok',
-                default => 'YouTube',
-            };
+            $siteLabel = self::cookiesSiteLabel($site);
             return "Куки $siteLabel протухли 🍪\nНадо зайти под тем же аккаунтом и обновить cookies.txt на сервере";
         }
 
@@ -2692,7 +2710,7 @@ class Downloader
         if (!isset($GLOBALS['config']['logPath'])) return;
 
         $fpid = self::safeLogPathBasename($fpid);
-        if ($fpid === null) return;
+        if ($fpid === null || !preg_match('/^pid_[A-Za-z0-9_.-]+$/', $fpid)) return;
         $file = $GLOBALS['config']['logPath'] . '/' . $fpid;
 
         if (!file_exists($file)) return;
@@ -2780,13 +2798,13 @@ class Downloader
         $logPath = $GLOBALS['config']['logPath'];
 
         $fpid = self::safeLogPathBasename($fpid);
-        if ($fpid === null) return false;
+        if ($fpid === null || !preg_match('/^(pid|ytdl)_[A-Za-z0-9_.-]+$/', $fpid)) return false;
         $file = $logPath . '/' . $fpid;
 
-        if (!file_exists($file)) {
+        // Живой pid_ не перезапускаем: в нём сырой URL. Только его отменённый ytdl_
+        if (strpos($fpid, 'pid_') === 0 || !file_exists($file)) {
             if (strpos($fpid, 'pid_') === 0) {
-                $cancelled = $logPath . '/' . str_replace('pid_', 'ytdl_', $fpid) . '_cancelled';
-                if (file_exists($cancelled)) $file = $cancelled;
+                $file = $logPath . '/' . str_replace('pid_', 'ytdl_', $fpid) . '_cancelled';
             } elseif (strpos($fpid, 'ytdl_') === 0 && strpos($fpid, '_cancelled') === false) {
                 $cancelled = $file . '_cancelled';
                 if (file_exists($cancelled)) $file = $cancelled;
@@ -2803,15 +2821,17 @@ class Downloader
         $urltext = "";
         $clientip = "";
         $usesProxy = false;
+        // Теги ищем только в начале строки: выше в логе вывод yt-dlp с URL посетителя,
+        // где "[ytcmd]" мог бы стоять в середине. Настоящие строки finalize_job_log() пишет последними.
         $handle = fopen($file, "r");
         if ($handle) {
             while (($line = fgets($handle)) !== false) {
                 $line = rtrim($line, "\r\n");
-                if (($pos = strpos($line, '[ytip]')) !== false) {
-                    $clientip = trim(substr($line, $pos + 7));
+                if (strpos($line, '[ytip] ') === 0) {
+                    $clientip = trim(substr($line, 7));
                 }
-                if (($pos = strpos($line, '[ytcmd]')) !== false) {
-                    $ytcmd = trim(substr($line, $pos + 8));
+                if (strpos($line, '[ytcmd] ') === 0) {
+                    $ytcmd = trim(substr($line, 8));
                     // Определяем использование прокси либо по маркеру [USES_PROXY]
                     // (он ещё есть у задач, которые не были финализированы), либо по
                     // замаскированному префиксу "env all_proxy=[SOCKS5_PROXY]", который
@@ -2823,8 +2843,8 @@ class Downloader
                         $usesProxy = true;
                     }
                 }
-                if (($pos = strpos($line, '[yturl]')) !== false) {
-                    $urltext = trim(substr($line, $pos + 8));
+                if (strpos($line, '[yturl] ') === 0) {
+                    $urltext = trim(substr($line, 8));
                 }
             }
             fclose($handle);
@@ -2952,7 +2972,8 @@ class Downloader
         if (!isset($GLOBALS['config']['logPath'])) return;
 
         $fpid = self::safeLogPathBasename($fpid);
-        if ($fpid === null) return;
+        // Только завершённые: иначе посетитель стёр бы dl_queue, pid_ или кэши
+        if ($fpid === null || !preg_match('/^ytdl_[A-Za-z0-9_.-]+$/', $fpid)) return;
         @unlink($GLOBALS['config']['logPath'] . '/' . $fpid);
     }
 
@@ -3370,6 +3391,10 @@ class Downloader
             return;
         }
         $suffix = "";
+        // Мост privoxy (start.sh) к SOCKS5 для aria2c и ffmpeg. Без прокси он не
+        // нужен - $bridgeUp тогда true: параллельно качать можно и напрямую.
+        $viaProxy = $useProxy && !empty($this->config['socks5']);
+        $bridgeUp = !$viaProxy || is_file(self::ARIA2_SOCKS_BRIDGE_CONF);
         $cmd = $this->config['youtubedlExe'];
         $cmd .= " --js-runtimes node";
 
@@ -3413,7 +3438,25 @@ class Downloader
                     $maxRes = 1080;
                 }
             }
-            $cmd .= " -S " . escapeshellarg("res:{$maxRes}") . " -f " . escapeshellarg('bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b');
+            // YouTube: сначала HLS. googlevideo душит каждое соединение до ~200 КБ/с,
+            // а HLS качается фрагментами параллельно (--concurrent-fragments ниже).
+            // Замер через SOCKS5, октябрь 2026: https ~200 КиБ/с, HLS -N 8 ~2.2 МиБ/с.
+            // HLS у YouTube - готовый поток со звуком (b, не bv+ba - иначе две
+            // аудиодорожки) и только до 1080p: выше фильтр молча срезал бы 4K.
+            // Только без моста для aria2c: с ним DASH AV1 вдвое-втрое легче
+            // HLS h264 (178 против 455 МБ на 1080p60) при сопоставимой скорости,
+            // а ensure_mp4.sh AV1 не перекодирует.
+            $ytHls = '';
+            // Без моста HLS выгоднее и для отрезка по таймкоду: его качает ffmpeg,
+            // а короткие сегменты душатся меньше (0.85x против 0.6x у DASH).
+            // С мостом отрезок режется локально (см. cut_start.sh ниже).
+            foreach ($urls as $url) {
+                if (!$bridgeUp && $maxRes <= 1080 && self::isYoutubeUrl($url)) {
+                    $ytHls = 'b[protocol^=m3u8][ext=mp4]/';
+                    break;
+                }
+            }
+            $cmd .= " -S " . escapeshellarg("res:{$maxRes}") . " -f " . escapeshellarg($ytHls . 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b');
         }
 
         // Ускорение закачки (aria2c и параллельные фрагменты) собирается ниже, после
@@ -3459,7 +3502,15 @@ class Downloader
             // заканчивал многочасовую запись. Префикс "ffmpeg_i:" обязателен -
             // это ВХОДНЫЕ аргументы (относятся к чтению потока), а голый "ffmpeg:"
             // выше yt-dlp кладёт в выходные, где они молча ничего не делают.
-            $cmd .= " --downloader-args " . escapeshellarg("ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5");
+            // SOCKS ffmpeg не умеет и all_proxy не читает - шёл к CDN мимо прокси,
+            // а ссылка выдана под IP прокси: отрезок по таймкоду с YouTube не
+            // качался вовсе. Через мост privoxy (start.sh) - если он поднят.
+            // Ключ один на весь ffmpeg_i: повторный --downloader-args затёр бы reconnect.
+            $ffmpegIn = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5";
+            if ($viaProxy && $bridgeUp) {
+                $ffmpegIn .= " -http_proxy " . self::ARIA2_SOCKS_BRIDGE;
+            }
+            $cmd .= " --downloader-args " . escapeshellarg("ffmpeg_i:" . $ffmpegIn);
             // Видео: превью пишется отдельным .webp ДО вшивания - если сама загрузка сорвётся
             // (напр. 403 на протухшем URL CDN), файл останется мусорным сиротой, которого не
             // чистит ни cleanupPartialFiles (не суффикс Destination-цели), ни сайт (webp не в
@@ -3476,12 +3527,7 @@ class Downloader
         // статус, verifyPlayable() и finalize_job_log() продолжают работать без
         // единой правки. Имя файла скрипт сохраняет (подмена на месте), так что
         // разбор Destination: и пары "ссылка - файл" на фронте тоже целы.
-        if (empty($onedownload['audio_only']) && ($this->config['mp4Compat'] ?? true)) {
-            // after_move, а НЕ after_video: у after_video поле %(filepath)q ещё не
-            // заполнено, yt-dlp подставляет туда "NA", и скрипт получал вместо
-            // пути двухбуквенную заглушку. Ловилось живьём.
-            $cmd .= " --exec " . escapeshellarg('after_move:/etc/Scripts/ensure_mp4.sh %(filepath)q');
-        }
+        $ensureMp4 = empty($onedownload['audio_only']) && ($this->config['mp4Compat'] ?? true);
 
         $isYoutube = false;
         $isYoutubeMulti = false;
@@ -3498,8 +3544,22 @@ class Downloader
         // человек копировал ссылку именно с этого места. Одна ссылка на задачу -
         // иначе непонятно, к какому ролику относится отрезок.
         $startSeconds = (count($urls) === 1) ? self::startTimeSeconds($urls[0]) : null;
-        if ($startSeconds !== null) {
+        // YouTube: --download-sections качает через ffmpeg одним запросом, его
+        // googlevideo душит (0.6-0.85x реального времени). Если есть чем качать
+        // параллельно (мост или прокси не нужен) - берём ролик целиком через
+        // aria2c и режем локально cut_start.sh, это на порядок быстрее.
+        $localCut = $startSeconds !== null && $isYoutube && !$isYoutubeMulti && $bridgeUp;
+        if ($localCut) {
+            // Раньше ensure_mp4: резать дешевле, чем перекодировать лишнее.
+            $cmd .= " --exec " . escapeshellarg('after_move:/etc/Scripts/cut_start.sh ' . $startSeconds . ' %(filepath)q');
+        } elseif ($startSeconds !== null) {
             $cmd .= " --download-sections " . escapeshellarg('*' . $startSeconds . '-');
+        }
+        if ($ensureMp4) {
+            // after_move, а НЕ after_video: у after_video поле %(filepath)q ещё не
+            // заполнено, yt-dlp подставляет туда "NA", и скрипт получал вместо
+            // пути двухбуквенную заглушку. Ловилось живьём.
+            $cmd .= " --exec " . escapeshellarg('after_move:/etc/Scripts/ensure_mp4.sh %(filepath)q');
         }
 
         // Ширина канала. Паузы --sleep-* ниже решают другую задачу - частоту
@@ -3530,7 +3590,37 @@ class Downloader
         // избыточен при !$isYoutube, но оставлен явно: расширят белый список -
         // залп не должен вернуться молча.
         $fragments = (int) ($this->config['concurrentFragments'] ?? 0);
-        if ($fragments > 1 && !$isYoutube && !$isYoutubeMulti && !$externalDownloader) {
+        if ($isYoutube && !$isYoutubeMulti && !$externalDownloader) {
+            // Одиночный ролик: фрагменты HLS идут на googlevideo, а не на API, где
+            // ловили бот-чек. Плейлист по-прежнему без них - там залп.
+            // 12, а не больше: на 16 прирост нестабилен (замер: aria2c 4K x8 3.3,
+            // x12 4.5, x16 3.1 МиБ/с), а заметность для YouTube растёт.
+            // keep-alive не выключать: без него через SOCKS втрое медленнее.
+            $n = min(12, $budget * 3);
+            $cmd .= " --concurrent-fragments " . escapeshellarg((string) $n);
+            // DASH (1440p+ и отдельное аудио) - https одним файлом, -N его не
+            // делит. aria2c режет на диапазоны, к SOCKS ходит через privoxy
+            // из start.sh. HLS остаётся на нативном загрузчике с -N выше.
+            // Отрезок по таймкоду - тоже aria2c, если режем локально ($localCut).
+            // Прокси задан, а моста нет (старый образ, privoxy не поднялся) -
+            // aria2c упёрся бы в мёртвый порт. Тогда качаем по-старому, через SOCKS.
+            if (($startSeconds === null || $localCut) && $bridgeUp) {
+                // --lowest-speed-limit=1K, а не 20K: googlevideo отдаёт соединению
+                // порциями около битрейта, у коротких роликов это 5-10 КиБ/с, а файл
+                // мельче --min-split-size идёт в одно соединение. На 20K aria2c через
+                // 10 с падал с кодом 5 (живьём: "Me at the zoo"). 1K ловит только
+                // настоящий застой, полную тишину добивает --timeout самого aria2c.
+                $aria ="aria2c:--max-connection-per-server={$n} --split={$n} --min-split-size=1M"
+                    . " --lowest-speed-limit=1K --console-log-level=warn --summary-interval=1"
+                    . " --auto-file-renaming=false --allow-overwrite=true --file-allocation=none";
+                if ($viaProxy) {
+                    $aria .= " --all-proxy=" . self::ARIA2_SOCKS_BRIDGE;
+                }
+                // Именно "http:": yt-dlp сводит https к http при сверке ключа, и
+                // "https:aria2c" молча не срабатывал - качал встроенный загрузчик.
+                $cmd .= " --downloader http:aria2c --downloader-args " . escapeshellarg($aria);
+            }
+        } elseif ($fragments > 1 && !$isYoutube && !$isYoutubeMulti && !$externalDownloader) {
             $n = min($fragments, 4, $budget * 2);
             if ($n > 1) {
                 $cmd .= " --concurrent-fragments " . escapeshellarg((string) $n);

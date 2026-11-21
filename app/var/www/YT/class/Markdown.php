@@ -135,8 +135,12 @@ class Markdown
      * Блочный разбор: идём по строкам, накапливаем блоки.
      * Ограждённый код перехватывается первым и внутрь не разбирается вовсе.
      */
-    private static function renderBlocks(string $text): string
+    private static function renderBlocks(string $text, int $depth = 0): string
     {
+        // Каждый ">" - уровень рекурсии; тысячи их в одном сообщении переполняли стек и давали 500
+        if ($depth > 10) {
+            throw new RuntimeException('quote nesting too deep');
+        }
         $lines = explode("\n", $text);
         $out = [];
         $paragraph = [];
@@ -155,9 +159,9 @@ class Markdown
                 $out[] = '</' . array_pop($listStack) . '>';
             }
         };
-        $flushQuote = function () use (&$quote, &$out) {
+        $flushQuote = function () use (&$quote, &$out, $depth) {
             if ($quote !== []) {
-                $inner = self::renderBlocks(implode("\n", $quote));
+                $inner = self::renderBlocks(implode("\n", $quote), $depth + 1);
                 $out[] = '<blockquote>' . $inner . '</blockquote>';
                 $quote = [];
             }

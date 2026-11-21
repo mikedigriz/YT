@@ -30,6 +30,7 @@ yt-dlp сам по себе выдаёт технические сообщени
 | `SSL handshake` / `certificate verify failed` | Ошибка SSL/HTTPS. Сертификат не прошёл проверку |
 | `Unable to download webpage` | Не удалось открыть страницу |
 | `Unable to connect to` / `Connection aborted` | Соединение оборвалось. Попробуй ещё раз |
+| `aria2c exited with code 5` / `Too slow Downloading speed` | Соединение заглохло. CDN почти перестал отдавать данные |
 
 ## Доступность контента
 
