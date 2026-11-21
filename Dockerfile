@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
     npm install -g --prefer-offline --no-audit --no-fund vot-cli@2
 
-FROM php:8.5.12-fpm-trixie
+FROM php:8.5.13-fpm-trixie
 
 WORKDIR /
 
@@ -28,6 +28,10 @@ ARG ENVIRONMENT=prod
 # Зеркало Debian, переопределяется через APT_MIRROR в .env.
 ARG APT_MIRROR=deb.debian.org
 
+# nginx mainline с nginx.org: в Debian trixie только 1.26.x.
+# Список версий в репозитории: apt-cache madison nginx
+ARG NGINX_VERSION=1.31.9
+
 # Прокси сборки приходит предопределёнными build-args (build.sh), они не
 # оседают в слоях. npm и pip падают на socks5h в http_proxy, поэтому на их
 # шагах переменные снимаются через "env -u"; npm получает SOCKS через
@@ -35,8 +39,9 @@ ARG APT_MIRROR=deb.debian.org
 ENV VIRTUAL_ENV=/.yt_env
 ENV TZ=Europe/Moscow
 
-# apt ходит к Debian напрямую, мимо прокси сборки. Скачанные пакеты остаются
-# в кэш-маунте и в слои не попадают.
+# apt ходит к Debian и nginx.org напрямую, мимо прокси сборки. Скачанные
+# пакеты остаются в кэш-маунте и в слои не попадают.
+# Репозиторий nginx.org прибит приоритетом 900, чтобы apt не взял nginx из Debian.
 RUN set -e; \
     if [ "$APT_MIRROR" != "deb.debian.org" ]; then \
         sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
@@ -47,18 +52,26 @@ RUN set -e; \
       echo 'Acquire::https::Proxy::deb.debian.org "DIRECT";'; \
       echo 'Acquire::http::Proxy::security.debian.org "DIRECT";'; \
       echo 'Acquire::https::Proxy::security.debian.org "DIRECT";'; \
+      echo 'Acquire::http::Proxy::nginx.org "DIRECT";'; \
+      echo 'Acquire::https::Proxy::nginx.org "DIRECT";'; \
     } > /etc/apt/apt.conf.d/99direct-debian; \
     rm -f /etc/apt/apt.conf.d/docker-clean; \
-    echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/99keep-cache
+    echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/99keep-cache; \
+    curl -fsSL https://nginx.org/keys/nginx_signing.key -o /usr/share/keyrings/nginx.asc; \
+    printf 'Types: deb\nURIs: http://nginx.org/packages/mainline/debian\nSuites: trixie\nComponents: nginx\nSigned-By: /usr/share/keyrings/nginx.asc\n' \
+        > /etc/apt/sources.list.d/nginx.sources; \
+    printf 'Package: *\nPin: origin nginx.org\nPin-Priority: 900\n' \
+        > /etc/apt/preferences.d/99nginx
 
 # lib* - рантайм для canvas из стадии potprovider. vim/mc/htop - только dev.
+# libcap2-bin - setcap для nginx на порту 80 (nginx.org его не тянет, Debian тянул).
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     echo 'APT::Install-Recommends "false";' > /etc/apt/apt.conf.d/00recommends && \
     apt update && apt install -y \
-    ffmpeg nginx patch tzdata aria2 privoxy \
+    ffmpeg "nginx=${NGINX_VERSION}-1~trixie" patch tzdata aria2 privoxy \
     python3.13 python3-pip python3-venv \
-    ca-certificates curl \
+    ca-certificates curl libcap2-bin \
     libcairo2 libpango-1.0-0 libjpeg62-turbo libgif7 librsvg2-2 \
     $( [ "$ENVIRONMENT" = "dev" ] && echo "vim mc htop" )
 
@@ -93,7 +106,8 @@ COPY ./app .
 # Более либеральная санитизация имён файлов
 RUN cd /.yt_env/lib/python3.13/site-packages && patch -p0 --fuzz=0 < /patches/replace_insane.patch
 
-RUN sed -i 's/^user www-data;/#user www-data;/' /etc/nginx/nginx.conf
+# В nginx.conf с nginx.org стоит "user  nginx;" (два пробела); nginx работает от www-data.
+RUN sed -i 's/^user[[:space:]]/#user /' /etc/nginx/nginx.conf
 
 # Пул php-fpm. Имя обязано идти по алфавиту после zz-docker.conf базового образа.
 # - error_log в файл: /proc/self/fd/2 не-root процессу недоступен;
@@ -117,11 +131,27 @@ RUN echo "session.gc_maxlifetime=604800" > "$PHP_INI_DIR/conf.d/99-session.ini"
 RUN printf 'opcache.enable=1\nopcache.memory_consumption=64\nopcache.max_accelerated_files=1000\nopcache.validate_timestamps=%s\nopcache.revalidate_freq=2\n' \
     "$( [ "$ENVIRONMENT" = "dev" ] && echo 1 || echo 0 )" > "$PHP_INI_DIR/conf.d/99-opcache.ini"
 
-RUN rm -f /etc/nginx/sites-enabled/default && \
+# snippets/fastcgi-php.conf есть только в Debian-пакете nginx, а конфиги сайта
+# на него ссылаются. Аналог для nginx.org: fastcgi.conf там нет, поэтому
+# fastcgi_params + SCRIPT_FILENAME.
+RUN mkdir -p /etc/nginx/snippets && \
+    printf '%s\n' \
+    'fastcgi_split_path_info ^(.+?\.php)(/.*)$;' \
+    'try_files $fastcgi_script_name =404;' \
+    'set $path_info $fastcgi_path_info;' \
+    'fastcgi_param PATH_INFO $path_info;' \
+    'fastcgi_index index.php;' \
+    'include fastcgi_params;' \
+    'fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;' \
+    > /etc/nginx/snippets/fastcgi-php.conf
+
+# nginx.org подключает только conf.d/*.conf (sites-enabled нет): кладём туда
+# симлинк на нужный конфиг сайта вместо пакетного default.conf.
+RUN rm -f /etc/nginx/conf.d/default.conf && \
     if [ "$ENVIRONMENT" = "dev" ]; then \
-        ln -s /etc/nginx/sites-available/default_dev /etc/nginx/sites-enabled/default; \
+        ln -s /etc/nginx/sites-available/default_dev /etc/nginx/conf.d/default.conf; \
     else \
-        ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default; \
+        ln -s /etc/nginx/sites-available/default /etc/nginx/conf.d/default.conf; \
     fi
 
 # Версия статики (?v=<хэш>) для immutable-кэша, см. part.header.php
@@ -137,12 +167,13 @@ RUN bash /logger.sh
 
 # download/ и tmp/ создаются до chown: иначе Docker создаст точку монтирования
 # volume от root. YT_data лежит вне корня сайта, чтобы не отдаваться по HTTP.
+# Временные файлы nginx.org - в /var/cache/nginx/*_temp.
 RUN mkdir -p /var/www/YT /var/www/YT/download /var/www/YT/tmp \
     /var/www/YT_data/feedback/d /var/www/YT_data/feedback/rl \
-    /var/run/php /var/log/nginx /var/lib/nginx/body /var/cache/nginx && \
+    /var/run/php /var/log/nginx /var/cache/nginx && \
     touch /var/www/YT/yt_dlp_version /var/log/php-fpm.log /run/nginx.pid /var/log/feedback.log && \
     chown -R www-data:www-data /var/www /var/log/yt_dlp.log /var/log/feedback.log /var/log/php-fpm.log /run/nginx.pid \
-    /var/run/php /var/log/nginx /var/lib/nginx /var/cache/nginx && \
+    /var/run/php /var/log/nginx /var/cache/nginx && \
     chmod 750 /var/www/YT /var/www/YT/download /var/www/YT/tmp && \
     chmod 700 /var/www/YT_data /var/www/YT_data/feedback \
     /var/www/YT_data/feedback/d /var/www/YT_data/feedback/rl && \
