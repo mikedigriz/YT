@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
     npm install -g --prefer-offline --no-audit --no-fund vot-cli@2
 
-FROM php:8.6.0-fpm-trixie
+FROM php:8.6.1-fpm-trixie
 
 WORKDIR /
 
