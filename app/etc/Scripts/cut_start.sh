@@ -45,7 +45,8 @@ movflags=""
 
 tmp="$file.cut"
 # -map 0 - все дорожки и главы; -ss до -i - быстрый поиск по индексу
-# shellcheck disable=SC2086 - movflags это набор аргументов или пусто
+# shellcheck disable=SC2086
+# movflags это набор аргументов или пусто
 if ffmpeg -y -v warning -ss "$start" -i "$file" -map 0 -c copy $movflags -f "$fmt" "$tmp" </dev/null \
     && [ -s "$tmp" ]; then
     mv -f "$tmp" "$file"

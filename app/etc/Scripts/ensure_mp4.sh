@@ -113,7 +113,8 @@ echo "[mp4] привожу к совместимому виду (видео $vco
 # мелькнуть во вкладке "Видео" на ближайшем опросе. Расширения нет - значит
 # нужен явный -f mp4, сам ffmpeg контейнер по имени не угадает.
 tmp="$video.mp4compat"
-# shellcheck disable=SC2086 - vargs/aargs это именно набор аргументов
+# shellcheck disable=SC2086
+# vargs/aargs это именно набор аргументов
 if ffmpeg -y -v warning -stats -i "$video" \
     $vargs $aargs -movflags +faststart -f mp4 "$tmp" </dev/null; then
     mv -f "$tmp" "$target"
